@@ -1,0 +1,71 @@
+version: 2
+
+models:
+  - name: dim_session_driver
+    description: One row per driver per race, with identity, race context, grid and result.
+    data_tests:
+      - unique_key_combination:
+          arguments:
+            columns: [session_key, driver_number]
+    columns:
+      - name: session_key
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('race_sessions')
+                field: session_key
+      - name: driver_number
+        data_tests: [not_null]
+      - name: team_name
+        data_tests: [not_null]
+      - name: grid_position
+        data_tests: [not_null]
+      - name: result_status
+        data_tests: [not_null]
+      - name: is_holdout_race
+        data_tests: [not_null]
+
+  - name: fct_laps
+    description: One row per driver per lap per race, with pit, stint and lap-end-time gap fields.
+    data_tests:
+      - unique_key_combination:
+          arguments:
+            columns: [session_key, driver_number, lap_number]
+    columns:
+      - name: session_key
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('race_sessions')
+                field: session_key
+      - name: driver_number
+        data_tests: [not_null]
+      - name: lap_number
+        data_tests: [not_null]
+      - name: stint_number
+        data_tests: [not_null]
+      - name: is_pit_in_lap
+        data_tests: [not_null]
+
+  - name: mart_race_strategy
+    description: One row per driver per race with pit strategy, pit timing and clean-lap pace.
+    data_tests:
+      - unique_key_combination:
+          arguments:
+            columns: [session_key, driver_number]
+    columns:
+      - name: session_key
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('race_sessions')
+                field: session_key
+      - name: driver_number
+        data_tests: [not_null]
+      - name: n_stops
+        data_tests: [not_null]
+      - name: has_reliable_pit_timing
+        data_tests: [not_null]

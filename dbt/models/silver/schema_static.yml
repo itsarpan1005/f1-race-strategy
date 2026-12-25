@@ -1,0 +1,60 @@
+version: 2
+
+models:
+  - name: race_sessions
+    columns:
+      - name: session_key
+        data_tests: [unique, not_null]
+      - name: meeting_key
+        data_tests: [unique, not_null]
+      - name: date_start
+        data_tests: [not_null]
+
+  - name: drivers
+    data_tests:
+      - unique_key_combination:
+          arguments:
+            columns: [session_key, driver_number]
+    columns:
+      - name: session_key
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('race_sessions')
+                field: session_key
+      - name: team_name
+        data_tests: [not_null]
+
+  - name: session_result
+    data_tests:
+      - unique_key_combination:
+          arguments:
+            columns: [session_key, driver_number]
+    columns:
+      - name: session_key
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('race_sessions')
+                field: session_key
+      - name: result_status
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['finished', 'lapped', 'dnf', 'dsq', 'dns']
+
+  - name: starting_grid
+    data_tests:
+      - unique_key_combination:
+          arguments:
+            columns: [session_key, driver_number]
+    columns:
+      - name: session_key
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('race_sessions')
+                field: session_key
+      - name: grid_position
+        data_tests: [not_null]

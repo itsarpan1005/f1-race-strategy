@@ -1,0 +1,19 @@
+version: 2
+
+sources:
+  - name: bronze
+    database: chernobyl-animal-farm
+    schema: bronze
+    tables:
+      - name: laps
+      - name: pit
+      - name: weather
+      - name: drivers
+
+  - name: raw
+    database: chernobyl-animal-farm
+    schema: raw
+    tables:
+      - name: laps
+      - name: pit
+      - name: weather

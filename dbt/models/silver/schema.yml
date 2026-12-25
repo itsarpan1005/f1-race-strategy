@@ -1,0 +1,74 @@
+version: 2
+
+models:
+  - name: weather
+    description: "Typed, deduplicated weather readings (bronze batch + raw stream)."
+    data_tests:
+      - unique_key_combination:
+          columns: [session_key, date]
+      - reconciles_with_parsed:
+          parsed: weather_parsed
+          key_columns: [session_key, date]
+    columns:
+      - name: session_key
+        data_tests: [not_null]
+      - name: date
+        data_tests: [not_null]
+      - name: source_layer
+        data_tests:
+          - accepted_values:
+              values: ['bronze', 'raw']
+
+  - name: pit
+    description: "Typed, deduplicated pit stops. One row per session, driver and lap."
+    data_tests:
+      - unique_key_combination:
+          columns: [session_key, driver_number, lap_number]
+      - reconciles_with_parsed:
+          parsed: pit_parsed
+          key_columns: [session_key, driver_number, lap_number]
+    columns:
+      - name: session_key
+        data_tests: [not_null]
+      - name: driver_number
+        data_tests: [not_null]
+      - name: lap_number
+        data_tests: [not_null]
+      - name: date
+        data_tests: [not_null]
+      - name: lane_duration
+        data_tests: [non_negative]
+      - name: stop_duration
+        data_tests: [non_negative]
+      - name: source_layer
+        data_tests:
+          - accepted_values:
+              values: ['bronze', 'raw']
+
+  - name: laps
+    description: "Typed, deduplicated laps with lap_end_time = date_start + lap_duration."
+    data_tests:
+      - unique_key_combination:
+          columns: [session_key, driver_number, lap_number]
+      - reconciles_with_parsed:
+          parsed: laps_parsed
+          key_columns: [session_key, driver_number, lap_number]
+    columns:
+      - name: session_key
+        data_tests: [not_null]
+      - name: driver_number
+        data_tests: [not_null]
+      - name: lap_number
+        data_tests: [not_null]
+      - name: lap_duration
+        data_tests: [non_negative]
+      - name: duration_sector_1
+        data_tests: [non_negative]
+      - name: duration_sector_2
+        data_tests: [non_negative]
+      - name: duration_sector_3
+        data_tests: [non_negative]
+      - name: source_layer
+        data_tests:
+          - accepted_values:
+              values: ['bronze', 'raw']

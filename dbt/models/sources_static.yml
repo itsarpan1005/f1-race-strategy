@@ -1,0 +1,9 @@
+version: 2
+sources:
+  - name: bronze_static
+    schema: bronze
+    tables:
+      - name: sessions
+      - name: meetings
+      - name: starting_grid
+      - name: session_result
