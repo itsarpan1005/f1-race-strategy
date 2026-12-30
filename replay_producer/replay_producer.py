@@ -1,13 +1,27 @@
 import argparse
+import hashlib
 import json
 import os
 import random
 import time
+from collections import Counter
 from datetime import datetime, timedelta
 
 from google.cloud import pubsub_v1, storage
 
 TOPIC_FOR = {"laps": "f1-laps", "pit": "f1-pit", "weather": "f1-weather"}
+
+# Fault injection settings. Targets are chosen by hashing the source line, so
+# every run injects exactly the same faults into exactly the same records.
+FAULTS = {
+    "laps": ["duplicate", "extra_field", "out_of_order", "null_then_fix",
+             "late_correction", "negative", "type_drift", "orphan"],
+    "pit": ["duplicate", "negative", "type_drift", "orphan"],
+}
+PER_FAULT = {"laps": 5, "pit": 2}
+DURATION_FIELD = {"laps": "lap_duration", "pit": "lane_duration"}
+LATE_BY = 20          # how many source events a delayed message arrives after
+ORPHAN_DRIVER = 999
 
 
 def _parse_dt(s):
@@ -43,6 +57,8 @@ def parse_args():
                    default=float(os.environ.get("MIN_DELAY_SECONDS", "1.0")))
     p.add_argument("--max-delay-seconds", type=float,
                    default=float(os.environ.get("MAX_DELAY_SECONDS", "2.0")))
+    p.add_argument("--faults", action="store_true",
+                   default=os.environ.get("FAULTS", "false").lower() == "true")
     p.add_argument("--dry-run", action="store_true",
                    default=os.environ.get("DRY_RUN", "false").lower() == "true")
     return p.parse_args()
@@ -72,11 +88,70 @@ def load_events(gcs_client, bucket_name, session_key, endpoint):
     return events
 
 
-def maybe_corrupt(topic, raw_bytes):
-    # Fault-injection hook (duplicates, null lap_duration, out-of-order,
-    # late corrections, negative durations, type drift, orphan
-    # driver_number, extra fields). No-op for now.
-    return raw_bytes
+def _pick_targets(events):
+    """Map event position -> fault name."""
+    targets = {}
+    for topic, faults in FAULTS.items():
+        field, n = DURATION_FIELD[topic], PER_FAULT[topic]
+        eligible = [
+            i for i, e in enumerate(events)
+            if e["topic"] == topic and json.loads(e["raw_bytes"]).get(field) is not None
+        ]
+        if len(eligible) < n * len(faults):
+            raise ValueError(f"not enough {topic} events to inject faults")
+        eligible.sort(key=lambda i: hashlib.md5(events[i]["raw_bytes"]).hexdigest())
+        for j, i in enumerate(eligible[:n * len(faults)]):
+            targets[i] = faults[j // n]
+    return targets
+
+
+def build_send_plan(events, inject_faults):
+    """Return [(topic, payload_bytes)] in publish order.
+
+    Every fault is designed so the clean record still wins in silver:
+    valid-but-wrong versions are sent BEFORE the clean one, and invalid
+    copies are extras that get quarantined or dead-lettered.
+    """
+    targets = _pick_targets(events) if inject_faults else {}
+    plan = []  # (slot, topic, payload)
+    for i, e in enumerate(events):
+        topic, clean = e["topic"], e["raw_bytes"]
+        fault = targets.get(i)
+        if fault is None:
+            plan.append((i, topic, clean))
+            continue
+
+        record = json.loads(clean)
+        field = DURATION_FIELD[topic]
+        value = record[field]
+        late = i + LATE_BY + 0.5
+
+        def changed(**kv):
+            return json.dumps({**record, **kv}).encode("utf-8")
+
+        if fault == "duplicate":
+            plan += [(i, topic, clean), (i, topic, clean)]
+        elif fault == "extra_field":
+            plan += [(i, topic, changed(injected_note="extra")), (i, topic, clean)]
+        elif fault == "out_of_order":
+            plan.append((late, topic, clean))
+        elif fault == "null_then_fix":
+            plan += [(i, topic, changed(**{field: None})), (late, topic, clean)]
+        elif fault == "late_correction":
+            plan += [(i, topic, changed(**{field: value + 5.0})), (late, topic, clean)]
+        elif fault == "negative":
+            plan += [(i, topic, clean), (i, topic, changed(**{field: -abs(value)}))]
+        elif fault == "type_drift":
+            plan += [(i, topic, clean), (i, topic, changed(**{field: str(value)}))]
+        elif fault == "orphan":
+            plan += [(i, topic, clean), (i, topic, changed(driver_number=ORPHAN_DRIVER))]
+
+    plan.sort(key=lambda p: p[0])  # stable sort keeps the pair order
+    if inject_faults:
+        summary = Counter((events[i]["topic"], f) for i, f in targets.items())
+        for (topic, fault), count in sorted(summary.items()):
+            print(f"fault {topic}/{fault}: {count}", flush=True)
+    return [(topic, payload) for _, topic, payload in plan]
 
 
 def main():
@@ -97,33 +172,28 @@ def main():
     print(f"merged timeline: {len(all_events)} events, "
           f"{all_events[0]['event_time']} to {all_events[-1]['event_time']}", flush=True)
 
-    counts = {"laps": 0, "pit": 0, "weather": 0}
+    plan = build_send_plan(all_events, args.faults)
+    totals = Counter(topic for topic, _ in plan)
 
     if args.dry_run:
-        print("DRY RUN -- first 5 and last 5 events:", flush=True)
-        for e in all_events[:5] + all_events[-5:]:
-            print(f"  {e['event_time']}  {e['topic']}", flush=True)
-        for e in all_events:
-            counts[e["topic"]] += 1
-        print(f"would publish: {counts}", flush=True)
+        print(f"DRY RUN -- faults={args.faults}, would publish: {dict(totals)}, "
+              f"total {len(plan)}", flush=True)
         return
 
     publisher = pubsub_v1.PublisherClient()
     topic_paths = {ep: publisher.topic_path(project_id, name) for ep, name in TOPIC_FOR.items()}
 
     start = time.monotonic()
-    for i, e in enumerate(all_events):
-        payload = maybe_corrupt(e["topic"], e["raw_bytes"])
-        future = publisher.publish(topic_paths[e["topic"]], payload)
+    for i, (topic, payload) in enumerate(plan):
+        future = publisher.publish(topic_paths[topic], payload)
         future.result(timeout=30)  # block so publish order == send order
-        counts[e["topic"]] += 1
         if (i + 1) % 100 == 0:
-            print(f"published {i + 1}/{len(all_events)} "
+            print(f"published {i + 1}/{len(plan)} "
                   f"({time.monotonic() - start:.0f}s elapsed)", flush=True)
         time.sleep(random.uniform(args.min_delay_seconds, args.max_delay_seconds))
 
     elapsed = time.monotonic() - start
-    print(f"done: {counts}, total {sum(counts.values())} events in {elapsed:.0f}s", flush=True)
+    print(f"done: {dict(totals)}, total {len(plan)} messages in {elapsed:.0f}s", flush=True)
 
 
 if __name__ == "__main__":

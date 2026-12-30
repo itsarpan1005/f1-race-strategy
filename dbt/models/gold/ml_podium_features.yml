@@ -1,0 +1,6 @@
+version: 2
+models:
+  - name: ml_podium_features
+    columns:
+      - name: is_podium
+        data_tests: [not_null]
